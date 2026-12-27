@@ -18,6 +18,7 @@ public sealed class ModelsPage : PageBase
         public string Alias = "";
         public long Size;
         public bool FileExists;
+        public bool IsDefault; // первая запись models — её Basalt загружает при старте сервера
         public Border? RowUi;
         public bool InConfig => Entry != null;
     }
@@ -33,7 +34,7 @@ public sealed class ModelsPage : PageBase
     // установленные
     private readonly StackPanel _installedRows = new() { Spacing = 2 };
     private readonly TextBlock _lblInstalledInfo;
-    private readonly Button _btnAddFile, _btnEdit, _btnAddToConfig, _btnRemoveConfig, _btnDeleteFile, _btnOpenDir;
+    private readonly Button _btnAddFile, _btnEdit, _btnDefault, _btnAddToConfig, _btnRemoveConfig, _btnDeleteFile, _btnOpenDir;
     private List<InstalledRow> _installed = new();
     private int _selectedInstalled = -1;
     private string _installedSig = "";
@@ -67,12 +68,14 @@ public sealed class ModelsPage : PageBase
 
         _btnAddFile = Ui.Btn(L.T("models.btn.addFile"), "btn", AddFromFile);
         _btnEdit = Ui.Btn(L.T("models.btn.edit"), "btn", EditSelected);
+        _btnDefault = Ui.Btn(L.T("models.btn.default"), "btn", MakeSelectedDefault);
+        ToolTip.SetTip(_btnDefault, L.T("models.tip.defaultBtn"));
         _btnAddToConfig = Ui.Btn(L.T("models.btn.toConfig"), "btn", AddSelectedToConfig);
         _btnRemoveConfig = Ui.Btn(L.T("models.btn.fromConfig"), "btn", RemoveSelectedFromConfig);
         _btnDeleteFile = Ui.DangerBtn(L.T("models.btn.delete"), DeleteSelectedFile);
         _btnOpenDir = Ui.Btn(L.T("models.btn.folder"), "btn", () => App.OpenFolder(CurrentModelsDir()));
         var instButtons = new WrapPanel { Orientation = Orientation.Horizontal };
-        foreach (var b in new[] { _btnAddFile, _btnEdit, _btnAddToConfig, _btnRemoveConfig, _btnDeleteFile, _btnOpenDir })
+        foreach (var b in new[] { _btnAddFile, _btnEdit, _btnDefault, _btnAddToConfig, _btnRemoveConfig, _btnDeleteFile, _btnOpenDir })
         {
             b.Margin = new Thickness(0, 0, 6, 0);
             instButtons.Children.Add(b);
@@ -171,13 +174,15 @@ public sealed class ModelsPage : PageBase
         var cfg = App.Config;
         var rows = new List<InstalledRow>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int cfgIdx = 0;
         foreach (var m in cfg.Models)
         {
             var full = ResolveModelPath(m.ModelPath);
             bool exists = false;
             long size = 0;
             try { var fi = new FileInfo(full); exists = fi.Exists; if (exists) size = fi.Length; } catch { }
-            rows.Add(new InstalledRow { Entry = m, Path = full, Alias = m.Alias, Size = size, FileExists = exists });
+            rows.Add(new InstalledRow { Entry = m, Path = full, Alias = m.Alias, Size = size, FileExists = exists, IsDefault = cfgIdx == 0 });
+            cfgIdx++;
             seen.Add(BasaltConfig.NormPath(full));
         }
         var modelsDir = App.Settings.ModelsDir;
@@ -196,7 +201,7 @@ public sealed class ModelsPage : PageBase
             catch { }
         }
 
-        var sig = string.Join("|", rows.Select(r => $"{r.InConfig}:{r.Alias}:{r.Path}:{r.Size}:{r.FileExists}"));
+        var sig = string.Join("|", rows.Select(r => $"{r.InConfig}:{r.IsDefault}:{r.Alias}:{r.Path}:{r.Size}:{r.FileExists}"));
         if (sig == _installedSig && _installedRows.Children.Count == rows.Count)
         {
             _installed = rows;
@@ -214,7 +219,10 @@ public sealed class ModelsPage : PageBase
             int idx = i;
             var g = new Grid { ColumnDefinitions = new ColumnDefinitions("24,150,*,86,140,40,72,46"), Margin = new Thickness(6, 5) };
             void Add(Control c, int col) { Grid.SetColumn(c, col); g.Children.Add(c); }
-            Add(Ui.Text(r.InConfig ? "✓" : "—", size: 13, fg: r.InConfig ? UiTheme.OkBrush : UiTheme.Text3Brush), 0);
+            var cfgMark = Ui.Text(r.InConfig ? (r.IsDefault ? "★" : "✓") : "—", size: 13,
+                fg: r.InConfig ? (r.IsDefault ? UiTheme.WarnBrush : UiTheme.OkBrush) : UiTheme.Text3Brush);
+            if (r.InConfig && r.IsDefault) ToolTip.SetTip(cfgMark, L.T("models.tip.default"));
+            Add(cfgMark, 0);
             var alias = Ui.Text(r.Alias, size: 13);
             alias.TextTrimming = TextTrimming.CharacterEllipsis;
             alias.Margin = new Thickness(8, 0, 0, 0);
@@ -304,9 +312,37 @@ public sealed class ModelsPage : PageBase
     {
         var row = SelectedInstalled();
         _btnEdit.IsEnabled = row?.Entry != null;
+        // «при старте» доступно только для записи конфига, которая ещё не первая в списке models
+        _btnDefault.IsEnabled = row?.Entry != null && !(_selectedInstalled == 0 && _installed.Count > 0 && _installed[0].IsDefault);
         _btnAddToConfig.IsEnabled = row != null && row.Entry == null && row.FileExists;
         _btnRemoveConfig.IsEnabled = row?.Entry != null;
         _btnDeleteFile.IsEnabled = row != null && row.FileExists;
+    }
+
+    private void MakeSelectedDefault()
+    {
+        var row = SelectedInstalled();
+        if (row?.Entry == null) return;
+        try
+        {
+            App.RefreshConfigIfChanged();
+            var entry = App.Config.FindModel(row.Alias) ?? App.Config.FindModel(row.Path);
+            if (entry == null) { RefreshInstalled(); return; }
+            if (!App.Config.MoveModelToFront(entry))
+            {
+                SetInstalledInfo(L.T("models.info.alreadyDefault", row.Alias));
+                return;
+            }
+            App.Config.Save();
+            App.ReloadConfig();
+            RefreshInstalled();
+            SetInstalledInfo(L.T("models.info.defaultSet", row.Alias)
+                + (App.Server.Snapshot.HttpUp ? L.T("models.info.needRestart") : ""));
+        }
+        catch (Exception ex)
+        {
+            App.ShowError(L.T("models.err.saveConfig"), ex.Message);
+        }
     }
 
     private void UpdateInstalledInfo()

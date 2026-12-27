@@ -235,6 +235,17 @@ public sealed class BasaltConfig
         set => EnsureServer()["port"] = Math.Clamp(value, 1, 65535);
     }
 
+    /// <summary>server.lazy: стартовать без загрузки модели (она загрузится по первому запросу).</summary>
+    public bool Lazy
+    {
+        get => J.B(Root["server"]?["lazy"]) ?? false;
+        set
+        {
+            if (value) EnsureServer()["lazy"] = true;
+            else (Root["server"] as JsonObject)?.Remove("lazy");
+        }
+    }
+
     /// <summary>Адрес для подключения трея (0.0.0.0 → 127.0.0.1).</summary>
     public string ConnectHost
     {
@@ -317,6 +328,23 @@ public sealed class BasaltConfig
             for (int i = arr.Count - 1; i >= 0; i--)
                 if (ReferenceEquals(arr[i], entry.Node)) arr.RemoveAt(i);
         }
+    }
+
+    /// <summary>Модель, загружаемая при старте сервера: Basalt берёт первую запись списка models.</summary>
+    public ModelEntry? StartupModel => Models.FirstOrDefault();
+
+    /// <summary>Перенести запись модели в начало списка models (модель по умолчанию при старте сервера).</summary>
+    public bool MoveModelToFront(ModelEntry entry)
+    {
+        if (Root["models"] is not JsonArray arr) return false;
+        int idx = -1;
+        for (int i = 0; i < arr.Count; i++)
+            if (ReferenceEquals(arr[i], entry.Node)) { idx = i; break; }
+        if (idx <= 0) return false;
+        var node = arr[idx];
+        arr.RemoveAt(idx);
+        arr.Insert(0, node);
+        return true;
     }
 
     public static string NormPath(string p)

@@ -11,8 +11,10 @@ public sealed class SettingsPage : PageBase
 {
     private ToggleSwitch _tgAutoStart = null!, _tgStartOnLaunch = null!, _tgStopOnExit = null!, _tgAutoRestart = null!,
         _tgMinToTray = null!, _tgCheckUpdates = null!, _tgNotify = null!, _tgResident = null!;
-    private ComboBox _cmbLang = null!;
+    private ComboBox _cmbLang = null!, _cmbStartupModel = null!;
     private readonly List<string> _langCodes = new();
+    private readonly List<string> _startupAliases = new();
+    private TextBlock _lblLazyHint = null!;
 
     private TextBlock _lblPyDeps = null!;
     private Button _btnPyDeps = null!;
@@ -207,6 +209,10 @@ public sealed class SettingsPage : PageBase
         _tgResident = Ui.Toggle(false);
         _inVram = Ui.Input();
         _inIdle = Ui.Input();
+        _cmbStartupModel = new ComboBox { Width = 260 };
+        _lblLazyHint = Ui.Small("", wrap: true);
+        _lblLazyHint.Foreground = UiTheme.WarnBrush;
+        _lblLazyHint.IsVisible = false;
 
         var open = Ui.LinkBtn(L.T("set.eng.open"), () =>
         {
@@ -222,6 +228,9 @@ public sealed class SettingsPage : PageBase
         open.HorizontalAlignment = HorizontalAlignment.Left;
 
         var stack = CardStack(L.T("set.eng.caption"));
+        stack.Children.Add(Ui.Row(L.T("set.eng.startupModel"), null, _cmbStartupModel));
+        stack.Children.Add(Ui.Small(L.T("set.eng.startupHint"), wrap: true));
+        stack.Children.Add(_lblLazyHint);
         stack.Children.Add(Ui.Row(L.T("set.eng.resident"), L.T("set.eng.residentHint"), _tgResident));
         stack.Children.Add(Ui.FieldRow("vram-reserve-mib", _inVram));
         stack.Children.Add(Ui.FieldRow(L.T("set.eng.idleUnload"), _inIdle));
@@ -281,6 +290,20 @@ public sealed class SettingsPage : PageBase
             _tgResident.IsChecked = cfg.ResidentExperts;
             _inVram.Text = cfg.VramReserveMib?.ToString() ?? "";
             _inIdle.Text = cfg.IdleUnload?.ToString() ?? "";
+
+            // модель при старте: Basalt загружает первую запись models — показываем список в порядке конфига
+            _startupAliases.Clear();
+            _cmbStartupModel.Items.Clear();
+            foreach (var m in cfg.Models)
+            {
+                _startupAliases.Add(m.Alias);
+                _cmbStartupModel.Items.Add(m.Alias);
+            }
+            _cmbStartupModel.PlaceholderText = L.T("set.eng.startupNone");
+            _cmbStartupModel.IsEnabled = cfg.Models.Count > 1;
+            _cmbStartupModel.SelectedIndex = cfg.Models.Count > 0 ? 0 : -1;
+            Ui.SetText(_lblLazyHint, cfg.Lazy ? L.T("set.eng.lazyHint") : "");
+            _lblLazyHint.IsVisible = cfg.Lazy;
 
             Ui.SetText(_lblServerHint, L.T("set.srv.hint", cfg.FilePath, s.KeyFile));
             Ui.SetText(_lblSaved, "");
@@ -433,6 +456,14 @@ public sealed class SettingsPage : PageBase
             cfg.ResidentExperts = _tgResident.IsChecked == true;
             cfg.VramReserveMib = vram;
             cfg.IdleUnload = idle;
+
+            // модель при старте — первая запись models: Basalt загружает её при запуске сервера
+            int startupIdx = _cmbStartupModel.SelectedIndex;
+            if (startupIdx > 0 && startupIdx < _startupAliases.Count)
+            {
+                var pick = cfg.FindModel(_startupAliases[startupIdx]);
+                if (pick != null) cfg.MoveModelToFront(pick);
+            }
 
             string? err = null;
             var configPath = App.Settings.ConfigFile;
